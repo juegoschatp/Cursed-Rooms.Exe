@@ -2559,7 +2559,6 @@
       let _furnMats = null;
       let flickeringFixtures = [];
       let dustParticles = null;
-      let exitDoorMesh = null;
       let exitBeaconLight = null;
 
       function generateMazeGrid(size) {
@@ -3646,6 +3645,8 @@ function tongueMesh(t) {
       // 7. CONSTRUCCIÓN DEL NIVEL, OBJETOS INTERACTUABLES Y LUCES POOLED
       // ============================================================================
       function buildLevel() {
+        if (exitLift && exitLift.dispose) exitLift.dispose();
+        exitLift = null;
         if (levelGroup) {
           scene.remove(levelGroup);
           levelGroup.traverse((obj) => {
@@ -3741,41 +3742,7 @@ function tongueMesh(t) {
 
         // Puerta de Salida
         const exitCell = sortedByDist[0];
-        const exitGroup = new THREE.Group();
-        exitGroup.position.set(exitCell.pos.x, 0, exitCell.pos.z);
-
-        const doorFrame = new THREE.Mesh(
-          new THREE.BoxGeometry(1.5, 2.5, 0.24),
-          new THREE.MeshPhongMaterial({ shininess: 0, specular: 0x000000,  color: 0x26292e })
-        );
-        doorFrame.position.y = 1.25;
-        exitGroup.add(doorFrame);
-
-        exitDoorMesh = new THREE.Mesh(
-          new THREE.BoxGeometry(1.22, 2.28, 0.28),
-          new THREE.MeshPhongMaterial({ shininess: 0, specular: 0x000000,  color: 0xff3b30 })
-        );
-        exitDoorMesh.position.y = 1.2;
-        exitGroup.add(exitDoorMesh);
-
-        const signMesh = new THREE.Mesh(
-          new THREE.BoxGeometry(0.95, 0.32, 0.32),
-          new THREE.MeshBasicMaterial({ color: 0xff3b30 })
-        );
-        signMesh.position.y = 2.68;
-        exitGroup.add(signMesh);
-
-        exitBeaconLight = new THREE.PointLight(0xff3b30, 1.1, 8);
-        exitBeaconLight.position.set(0, 2.4, 0.5);
-        exitGroup.add(exitBeaconLight);
-
-        levelGroup.add(exitGroup);
-        interactables.push({
-          type: 'EXIT',
-          position: new THREE.Vector3(exitCell.pos.x, 1.4, exitCell.pos.z),
-          signMesh,
-          promptText: '[USAR] PUERTA DE SALIDA (BLOQUEADA)'
-        });
+        exitLift = buildExitLift(exitCell);
 
         // 5 Anclas de Realidad distribuidas en el laberinto
         const anchorCandidates = sortedByDist.slice(1, Math.max(6, Math.floor(sortedByDist.length * 0.72)));
@@ -3968,6 +3935,340 @@ function tongueMesh(t) {
         };
         return _kit;
       }
+
+      // ============================================================================
+      // ASCENSOR DE SALIDA: cabina de acero con puertas correderas, panel de llamada con 5 LEDs de generadores,
+      // pantalla LCD, baliza de emergencia, secuencia de encendido, apertura con atasco y viaje de escape
+      // ============================================================================
+      let exitLift = null;
+      const ExitLiftSfx = {
+        ok() { return !!(sound.initialized && sound.ctx && sound.masterGain); },
+        gainAt(p) { if (!p) return 1; const d = Math.hypot(camera.position.x - p.x, camera.position.z - p.z); return Math.max(0.06, Math.min(1, 1.2 - d / 48)); },
+        tone(type, f0, f1, dur, vol, delay, p) {
+          if (!this.ok()) return;
+          try {
+            const c = sound.ctx, t = c.currentTime + (delay || 0), v = vol * this.gainAt(p);
+            const o = c.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, t);
+            if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
+            const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(v, t + Math.min(0.02, dur * 0.2)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+            o.connect(g); g.connect(sound.masterGain); o.start(t); o.stop(t + dur + 0.05);
+          } catch (e) {}
+        },
+        noise(dur, ft, f0, q, vol, delay, f1, p) {
+          if (!this.ok() || !sound.noiseBuf) return;
+          try {
+            const c = sound.ctx, t = c.currentTime + (delay || 0), v = vol * this.gainAt(p);
+            const s = c.createBufferSource(); s.buffer = sound.noiseBuf; s.loop = true;
+            const f = c.createBiquadFilter(); f.type = ft; f.Q.value = q; f.frequency.setValueAtTime(f0, t);
+            if (f1) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+            const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(v, t + Math.min(0.03, dur * 0.2)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+            s.connect(f); f.connect(g); g.connect(sound.masterGain); s.start(t); s.stop(t + dur + 0.05);
+          } catch (e) {}
+        },
+        buzz(p) { this.tone('square', 150, 150, 0.32, 0.09, 0, p); this.tone('square', 112, 112, 0.34, 0.08, 0.02, p); },
+        relay(p) { this.tone('sine', 90, 44, 0.3, 0.5, 0, p); this.noise(0.14, 'bandpass', 2400, 4, 0.22, 0, 900, p); },
+        surge(p) { this.tone('sawtooth', 48, 110, 1.6, 0.07, 0, p); this.tone('sine', 96, 220, 1.6, 0.05, 0, p); this.noise(1.4, 'bandpass', 600, 1.2, 0.12, 0, 3000, p); },
+        ding(p) { this.tone('sine', 1318.5, 1318.5, 2.2, 0.32, 0, p); this.tone('sine', 1975.5, 1975.5, 1.6, 0.12, 0, p); this.tone('sine', 2637, 2637, 1.0, 0.05, 0, p); },
+        door(dur, p) { this.noise(dur, 'bandpass', 300, 1.1, 0.26, 0, 150, p); this.tone('square', 62, 46, dur, 0.045, 0, p); },
+        clang(p) { this.noise(0.5, 'bandpass', 1800, 9, 0.4, 0, null, p); this.noise(0.4, 'bandpass', 950, 10, 0.28, 0.02, null, p); this.tone('triangle', 210, 170, 0.45, 0.1, 0, p); },
+        beep(p) { this.tone('square', 1760, 1760, 0.09, 0.06, 0, p); },
+        press(p) { this.tone('sine', 980, 720, 0.08, 0.12, 0, p); },
+        hum: null,
+        startHum() {
+          if (!this.ok() || !sound.noiseBuf || this.hum) return;
+          try {
+            const c = sound.ctx, out = c.createGain(); out.gain.value = 0; out.connect(sound.masterGain); out.gain.setTargetAtTime(0.5, c.currentTime, 0.5);
+            const s = c.createBufferSource(); s.buffer = sound.noiseBuf; s.loop = true;
+            const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 130; s.connect(f); f.connect(out); s.start();
+            const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 46; const og = c.createGain(); og.gain.value = 0.07; o.connect(og); og.connect(out); o.start();
+            this.hum = { out, s, o };
+          } catch (e) {}
+        },
+        stopHum() {
+          const h = this.hum; if (!h) return; this.hum = null;
+          try { h.out.gain.setTargetAtTime(0, sound.ctx.currentTime, 0.2); setTimeout(() => { try { h.s.stop(); h.o.stop(); h.out.disconnect(); } catch (e) {} }, 900); } catch (e) {}
+        }
+      };
+
+      function buildExitLift(exitCell) {
+        const R = Math.random, cell = exitCell, H = WALL_HEIGHT;
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        const at = (d) => mazeGrid[cell.gz + d[1]] && mazeGrid[cell.gz + d[1]][cell.gx + d[0]];
+        const openD = dirs.filter((d) => at(d) === 0).sort(() => R() - 0.5);
+        let face = openD.find((d) => at([-d[0], -d[1]]) !== 0);
+        if (!face) { const w = dirs.find((d) => at(d) !== 0); face = w ? [-w[0], -w[1]] : [0, 1]; }
+        const leftWall = at([-face[1], face[0]]) !== 0, rightWall = at([face[1], -face[0]]) !== 0;
+        const BACK = -CELL_SIZE / 2, FRONT = -0.45, DOOR_H = 2.3, CAB_H = 2.4;
+        const xl = leftWall ? -CELL_SIZE / 2 : -1.8, xr = rightWall ? CELL_SIZE / 2 : 1.8;
+
+        const g = new THREE.Group();
+        g.position.set(cell.pos.x, 0, cell.pos.z);
+        g.rotation.y = Math.atan2(face[0], face[1]);
+        levelGroup.add(g);
+        g.updateMatrixWorld(true);
+
+        const cv = (w, h, fn) => { const c = document.createElement('canvas'); c.width = w; c.height = h; fn(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 2; return t; };
+        const rep = (t, rx, ry) => { const c = t.clone(); c.needsUpdate = true; c.repeat.set(rx, ry); return c; };
+        const dirt = (x, w, h) => {
+          const gr = x.createLinearGradient(0, h * 0.55, 0, h); gr.addColorStop(0, 'rgba(25,18,8,0)'); gr.addColorStop(1, 'rgba(25,18,8,0.5)'); x.fillStyle = gr; x.fillRect(0, h * 0.55, w, h * 0.45);
+          for (let i = 0; i < 6; i++) { const cx = R() * w, cy = R() * h * 0.8, rr = 20 + R() * 40, gg = x.createRadialGradient(cx, cy, 0, cx, cy, rr); gg.addColorStop(0, 'rgba(60,45,20,0.22)'); gg.addColorStop(1, 'rgba(60,45,20,0)'); x.fillStyle = gg; x.fillRect(cx - rr, cy - rr, rr * 2, rr * 2); }
+          for (let i = 0; i < 10; i++) { x.strokeStyle = 'rgba(30,30,30,' + (0.1 + R() * 0.2).toFixed(2) + ')'; x.lineWidth = 1 + R() * 2; const a = R() * w, b = R() * h; x.beginPath(); x.moveTo(a, b); x.lineTo(a + (R() - 0.5) * 50, b + (R() - 0.5) * 50); x.stroke(); }
+        };
+        const brushed = (x, w, h, base) => { x.fillStyle = base; x.fillRect(0, 0, w, h); for (let i = 0; i < 1400; i++) { x.fillStyle = R() < 0.5 ? 'rgba(255,255,255,' + (0.03 + R() * 0.07).toFixed(3) + ')' : 'rgba(0,0,0,' + (0.03 + R() * 0.08).toFixed(3) + ')'; x.fillRect(R() * w, 0, 1, h * (0.3 + R() * 0.7)); } };
+        const tSteel = cv(256, 256, (x, w, h) => { brushed(x, w, h, '#8a9193'); dirt(x, w, h); });
+        const tDoor = cv(256, 512, (x, w, h) => {
+          brushed(x, w, h, '#7d8587');
+          [[16, 16, w - 32, h * 0.46], [16, h * 0.52, w - 32, h * 0.4]].forEach((r) => { x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(r[0], r[1], r[2], r[3]); x.strokeStyle = 'rgba(0,0,0,0.6)'; x.lineWidth = 3; x.strokeRect(r[0], r[1], r[2], r[3]); x.strokeStyle = 'rgba(255,255,255,0.16)'; x.lineWidth = 1.5; x.strokeRect(r[0] + 3, r[1] + 3, r[2] - 6, r[3] - 6); });
+          dirt(x, w, h);
+        });
+        const tPaint = cv(256, 256, (x, w, h) => {
+          x.fillStyle = '#34393b'; x.fillRect(0, 0, w, h);
+          for (let i = 0; i < 1800; i++) { x.fillStyle = R() < 0.5 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.07)'; x.fillRect(R() * w, R() * h, 1 + R() * 2, 1 + R() * 2); }
+          x.fillStyle = 'rgba(0,0,0,0.5)'; x.fillRect(0, 0, 3, h); x.fillRect(w / 2, 0, 2, h);
+          for (let y = 14; y < h; y += 28) for (const px of [10, w / 2 + 10]) { x.fillStyle = 'rgba(160,165,165,0.35)'; x.beginPath(); x.arc(px, y, 2, 0, 6.3); x.fill(); }
+          for (let i = 0; i < 9; i++) { const px = R() * w, len = 30 + R() * 90, gr = x.createLinearGradient(0, h - len, 0, h); gr.addColorStop(0, 'rgba(110,50,15,0)'); gr.addColorStop(1, 'rgba(110,50,15,0.4)'); x.fillStyle = gr; x.fillRect(px, h - len, 3 + R() * 4, len); }
+          dirt(x, w, h);
+        });
+        const tPlate = cv(128, 128, (x, w, h) => {
+          x.fillStyle = '#4d5456'; x.fillRect(0, 0, w, h);
+          for (let gy = 0; gy < 4; gy++) for (let gx = 0; gx < 4; gx++) { x.save(); x.translate(gx * 32 + 16, gy * 32 + 16); x.rotate(((gx + gy) % 2 ? 1 : -1) * Math.PI / 4); x.fillStyle = 'rgba(190,198,198,0.55)'; x.fillRect(-9, -2.5, 18, 5); x.restore(); }
+          dirt(x, w, h);
+        });
+        const tHazard = cv(128, 64, (x, w, h) => { x.fillStyle = '#d6a51a'; x.fillRect(0, 0, w, h); x.fillStyle = '#16140f'; for (let i = -h; i < w + h; i += 32) { x.beginPath(); x.moveTo(i, h); x.lineTo(i + 16, h); x.lineTo(i + 16 + h, 0); x.lineTo(i + h, 0); x.fill(); } dirt(x, w, h); });
+        const plaque = (w, h, lines, col) => cv(w, h, (x) => {
+          x.fillStyle = '#c9cdcd'; x.fillRect(0, 0, w, h); x.strokeStyle = '#333'; x.lineWidth = 3; x.strokeRect(2, 2, w - 4, h - 4);
+          x.fillStyle = col || '#1b1b1b'; x.textAlign = 'center'; x.textBaseline = 'middle';
+          lines.forEach((l, i) => { x.font = 'bold ' + (l[1] || 22) + 'px monospace'; x.fillText(l[0], w / 2, h * (i + 1) / (lines.length + 1)); });
+        });
+        const lcdCv = document.createElement('canvas'); lcdCv.width = 256; lcdCv.height = 96;
+        const lcdTex = new THREE.CanvasTexture(lcdCv);
+        const lcdCv2 = document.createElement('canvas'); lcdCv2.width = 128; lcdCv2.height = 64;
+        const lcdTex2 = new THREE.CanvasTexture(lcdCv2);
+        const drawLcd = (cvs, tex, bg, a, b, col) => {
+          const x = cvs.getContext('2d'), w = cvs.width, h = cvs.height;
+          x.fillStyle = bg; x.fillRect(0, 0, w, h); x.fillStyle = col; x.textAlign = 'center'; x.textBaseline = 'middle';
+          x.font = 'bold ' + Math.floor(h * 0.3) + 'px monospace'; x.fillText(a, w / 2, h * (b ? 0.36 : 0.5));
+          if (b) { x.font = 'bold ' + Math.floor(h * 0.22) + 'px monospace'; x.fillText(b, w / 2, h * 0.74); }
+          tex.needsUpdate = true;
+        };
+
+        const mPaint = new THREE.MeshPhongMaterial({ map: tPaint, color: 0xbfc4c6, specular: 0x222222, shininess: 12 });
+        const mSteel = new THREE.MeshPhongMaterial({ map: tSteel, color: 0xd0d4d4, specular: 0x777777, shininess: 48 });
+        const mDoor = new THREE.MeshPhongMaterial({ map: tDoor, color: 0xcdd1d1, specular: 0x666b6d, shininess: 46 });
+        const mDark = new THREE.MeshPhongMaterial({ color: 0x14171a, specular: 0x111111, shininess: 10 });
+        const mRail = new THREE.MeshPhongMaterial({ color: 0xb4babc, specular: 0xeeeeee, shininess: 90 });
+        const lit = (c) => new THREE.MeshBasicMaterial({ color: c });
+
+        const sbox = (w, h, d, tile) => {
+          const ge = new THREE.BoxGeometry(w, h, d), uv = ge.attributes.uv, dm = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+          for (let f = 0; f < 6; f++) for (let v = 0; v < 4; v++) { const i = f * 4 + v; uv.setXY(i, uv.getX(i) * dm[f][0] / tile, uv.getY(i) * dm[f][1] / tile); }
+          uv.needsUpdate = true; return ge;
+        };
+        const B = (parent, w, h, d, m, x, y, z, tile) => { const o = new THREE.Mesh(sbox(w, h, d, tile || 1.5), m); o.position.set(x, y, z); parent.add(o); return o; };
+        const P = (parent, w, h, m, x, y, z, rx, ry) => { const o = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m); o.position.set(x, y, z); o.rotation.set(rx || 0, ry || 0, 0); parent.add(o); return o; };
+        const up = new THREE.Vector3(0, 1, 0);
+        const rail = (parent, x0, y0, z0, x1, y1, z1, r) => {
+          const d = new THREE.Vector3(x1 - x0, y1 - y0, z1 - z0), len = d.length();
+          const o = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 8), mRail);
+          o.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); o.quaternion.setFromUnitVectors(up, d.normalize()); parent.add(o);
+        };
+
+        // ---- estructura exterior: pilares, laterales y cabecera ----
+        B(g, -0.85 - xl, H, 0.25, mPaint, (xl - 0.85) / 2, H / 2, (-0.7 + FRONT) / 2);
+        B(g, xr - 0.85, H, 0.25, mPaint, (xr + 0.85) / 2, H / 2, (-0.7 + FRONT) / 2);
+        B(g, -0.95 - xl, H, -0.7 - BACK, mPaint, (xl - 0.95) / 2, H / 2, (BACK - 0.7) / 2);
+        B(g, xr - 0.95, H, -0.7 - BACK, mPaint, (xr + 0.95) / 2, H / 2, (BACK - 0.7) / 2);
+        B(g, 1.7, H - DOOR_H, 0.25, mPaint, 0, (H + DOOR_H) / 2, (-0.7 + FRONT) / 2);
+        // marco (arquitrabe) de acero
+        B(g, 0.1, 2.4, 0.07, mSteel, -0.9, 1.2, FRONT + 0.035, 1);
+        B(g, 0.1, 2.4, 0.07, mSteel, 0.9, 1.2, FRONT + 0.035, 1);
+        B(g, 1.9, 0.1, 0.07, mSteel, 0, 2.35, FRONT + 0.035, 1);
+        // umbral + cinta de peligro + zócalo
+        B(g, 1.9, 0.03, 0.34, new THREE.MeshPhongMaterial({ map: rep(tPlate, 5, 1), color: 0xcfd4d4, specular: 0x888888, shininess: 50 }), 0, 0.015, -0.55, 1);
+        P(g, 1.9, 0.22, new THREE.MeshPhongMaterial({ map: tHazard, color: 0xbbbbbb, shininess: 0, specular: 0 }), 0, 0.012, -0.2, -Math.PI / 2, 0);
+
+        // ---- puertas correderas ----
+        const leaves = [-1, 1].map((s) => {
+          const lf = new THREE.Group(); lf.position.set(s * 0.43, 1.16, -0.56); g.add(lf);
+          B(lf, 0.88, 2.28, 0.07, mDoor, 0, 0, 0, 1);
+          B(lf, 0.025, 2.2, 0.05, mDark, -s * 0.43, 0, 0.01, 1);
+          P(lf, 0.84, 0.1, new THREE.MeshPhongMaterial({ map: tHazard, color: 0xaaaaaa, shininess: 0, specular: 0 }), 0, -1.05, 0.037, 0, 0);
+          return lf;
+        });
+
+        // ---- cabecera: placa, pantalla LCD, tira de estado y baliza ----
+        P(g, 1.4, 0.22, new THREE.MeshPhongMaterial({ map: plaque(280, 44, [['ASCENSOR DE SERVICIO', 24]]), shininess: 40, specular: 0x444444 }), 0, 3.2, FRONT + 0.004, 0, 0);
+        B(g, 1.12, 0.42, 0.05, mDark, 0, 2.74, FRONT + 0.025, 1);
+        const lcdMat = new THREE.MeshBasicMaterial({ map: lcdTex });
+        P(g, 1.0, 0.32, lcdMat, 0, 2.74, FRONT + 0.052, 0, 0);
+        const stripMat = lit(0xff3b30);
+        const strip = B(g, 1.2, 0.05, 0.05, stripMat, 0, 2.5, FRONT + 0.03, 1);
+        const bx = (xl - 0.85) / 2;
+        B(g, 0.14, 0.06, 0.1, mDark, bx, 3.0, FRONT + 0.05, 1);
+        const beaconMat = lit(0xff2a1a);
+        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 8), beaconMat); beacon.position.set(bx, 3.1, FRONT + 0.08); g.add(beacon);
+        exitBeaconLight = new THREE.PointLight(0xff3b30, 1.1, 9);
+        exitBeaconLight.position.set(bx, 2.9, 0.4); g.add(exitBeaconLight);
+
+        // ---- panel de llamada exterior con 5 LEDs (uno por generador) ----
+        const px = Math.min(1.3, (0.85 + xr) / 2), cp = new THREE.Group(); cp.position.set(px, 1.15, FRONT); g.add(cp);
+        B(cp, 0.3, 0.56, 0.05, mSteel, 0, 0, 0.025, 1);
+        const leds = [];
+        for (let i = 0; i < 5; i++) { const m = lit(0x2b0f0f); const l = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.02), m); l.position.set(-0.1 + i * 0.05, 0.2, 0.06); cp.add(l); leds.push(m); }
+        P(cp, 0.22, 0.04, new THREE.MeshBasicMaterial({ map: plaque(128, 24, [['ENERGIA', 14]]) }), 0, 0.245, 0.056, 0, 0);
+        const callMat = lit(0xff2a1a);
+        const callBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.03, 14), callMat); callBtn.rotation.x = Math.PI / 2; callBtn.position.set(0, 0.04, 0.065); cp.add(callBtn);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.009, 6, 20), mRail); ring.position.set(0, 0.04, 0.062); cp.add(ring);
+        const dn = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.03, 14), lit(0x3a3a3a)); dn.rotation.x = Math.PI / 2; dn.position.set(0, -0.08, 0.065); cp.add(dn);
+        P(cp, 0.24, 0.1, new THREE.MeshBasicMaterial({ map: plaque(128, 52, [['LLAMAR', 16], ['SOLO PERSONAL', 11]]) }), 0, -0.21, 0.056, 0, 0);
+
+        // ---- cabina interior ----
+        const cabWall = new THREE.MeshPhongMaterial({ map: rep(tSteel, 1.7, 2.2), color: 0xa8aeb0, specular: 0x777777, shininess: 40 });
+        P(g, 1.9, 1.7, new THREE.MeshPhongMaterial({ map: rep(tPlate, 4.75, 4.25), color: 0xbfc4c4, specular: 0x888888, shininess: 50 }), 0, 0.02, -1.55, -Math.PI / 2, 0);
+        P(g, 1.9, 1.7, new THREE.MeshPhongMaterial({ map: rep(tSteel, 1.7, 1.5), color: 0x777d7f }), 0, CAB_H, -1.55, Math.PI / 2, 0);
+        P(g, 1.9, CAB_H, cabWall, 0, CAB_H / 2, -2.39, 0, 0);
+        P(g, 1.7, CAB_H, cabWall, -0.945, CAB_H / 2, -1.55, 0, Math.PI / 2);
+        P(g, 1.7, CAB_H, cabWall, 0.945, CAB_H / 2, -1.55, 0, -Math.PI / 2);
+        B(g, 1.9, 0.12, 0.02, mDark, 0, 0.08, -2.385, 1);
+        P(g, 0.6, 0.18, new THREE.MeshPhongMaterial({ map: plaque(192, 56, [['CAPACIDAD 630 KG', 17], ['8 PERSONAS', 15]]) }), 0, 1.55, -2.385, 0, 0);
+        rail(g, -0.85, 0.95, -2.32, 0.85, 0.95, -2.32, 0.02);
+        rail(g, -0.88, 0.95, -2.3, -0.88, 0.95, -0.9, 0.02);
+        rail(g, 0.88, 0.95, -2.3, 0.88, 0.95, -1.6, 0.02);
+        B(g, 1.3, 0.04, 0.5, mDark, 0, CAB_H - 0.02, -1.5, 1);
+        const cabLightMat = lit(0x1b1d1d);
+        P(g, 1.2, 0.4, cabLightMat, 0, CAB_H - 0.045, -1.5, Math.PI / 2, 0);
+        const dome = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 6), mDark); dome.position.set(0.8, CAB_H - 0.03, -2.25); g.add(dome);
+        const domeLed = lit(0xff2a1a); const dl = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 4), domeLed); dl.position.set(0.8, CAB_H - 0.1, -2.2); g.add(dl);
+        // panel de control de cabina
+        const ip = new THREE.Group(); ip.position.set(0.92, 1.2, -1.05); g.add(ip);
+        B(ip, 0.05, 0.78, 0.3, mDark, 0, 0, 0, 1);
+        P(ip, 0.22, 0.12, new THREE.MeshBasicMaterial({ map: lcdTex2 }), -0.027, 0.3, 0, 0, -Math.PI / 2);
+        const goMat = lit(0x2a3a2a);
+        const btn = (y, r, m) => { const b = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.03, 14), m); b.rotation.z = Math.PI / 2; b.position.set(-0.035, y, 0); ip.add(b); return b; };
+        btn(0.12, 0.05, goMat); btn(0.0, 0.035, lit(0x44484a)); btn(-0.1, 0.035, lit(0xb8902a)); btn(-0.2, 0.035, lit(0x8a1a14));
+        const ringIn = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.009, 6, 20), mRail); ringIn.rotation.y = Math.PI / 2; ringIn.position.set(-0.03, 0.12, 0); ip.add(ringIn);
+
+        // brillo de luz que sale de la cabina al abrir
+        const sc = document.createElement('canvas'); sc.width = 64; sc.height = 128;
+        { const x = sc.getContext('2d'), gr = x.createLinearGradient(0, 0, 0, 128); gr.addColorStop(0, 'rgba(255,240,200,1)'); gr.addColorStop(1, 'rgba(255,240,200,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 128);
+          const gx = x.createLinearGradient(0, 0, 64, 0); gx.addColorStop(0, 'rgba(0,0,0,0.9)'); gx.addColorStop(0.3, 'rgba(0,0,0,0)'); gx.addColorStop(0.7, 'rgba(0,0,0,0)'); gx.addColorStop(1, 'rgba(0,0,0,0.9)'); x.globalCompositeOperation = 'destination-out'; x.fillStyle = gx; x.fillRect(0, 0, 64, 128); }
+        const spillMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+        P(g, 2.6, 3.4, spillMat, 0, 0.009, 1.25, -Math.PI / 2, 0);
+
+        // ---- colisiones (AABB en mundo) ----
+        const wbox = (x0, x1, z0, z1) => {
+          const c = [[x0, z0], [x1, z0], [x0, z1], [x1, z1]].map((p) => g.localToWorld(new THREE.Vector3(p[0], 0, p[1])));
+          const b = { minX: Math.min(...c.map((q) => q.x)), maxX: Math.max(...c.map((q) => q.x)), minZ: Math.min(...c.map((q) => q.z)), maxZ: Math.max(...c.map((q) => q.z)) };
+          furnitureBoxes.push(b); return b;
+        };
+        wbox(xl, -0.85, -0.7, FRONT); wbox(0.85, xr, -0.7, FRONT);
+        wbox(xl, -0.95, BACK, -0.7); wbox(0.95, xr, BACK, -0.7);
+        wbox(-0.95, 0.95, BACK, -2.3);
+        const doorBox = wbox(-0.85, 0.85, -0.7, FRONT), doorOrig = Object.assign({}, doorBox);
+
+        // ---- interactuables ----
+        const callPos = g.localToWorld(new THREE.Vector3(px, 1.15, FRONT + 0.25));
+        const goPos = g.localToWorld(new THREE.Vector3(0.82, 1.32, -1.05));
+        const exitItem = { type: 'EXIT', position: callPos, promptText: '[USAR] LLAMAR ASCENSOR (SIN ENERGÍA)' };
+        const goItem = { type: 'ELEV_GO', position: goPos, promptText: '[USAR] PULSAR "SUPERFICIE"' };
+        interactables.push(exitItem, goItem);
+        const liftPos = g.localToWorld(new THREE.Vector3(0, 1, -1));
+
+        const L = { g, mode: 'locked', t: 0, open: 0, gens: 0, flags: {}, key: '', fade: null, camBase: null };
+        const setLcd = (key, bg, a, b, col, bg2, a2, b2, col2) => { if (L.key === key) return; L.key = key; drawLcd(lcdCv, lcdTex, bg, a, b, col); drawLcd(lcdCv2, lcdTex2, bg2 || bg, a2 || a, b2 || '', col2 || col); };
+        const ease = (p) => 1 - Math.pow(1 - p, 3);
+        const lightTo = (inside) => {
+          if (inside) { exitBeaconLight.color.setHex(0xfff0d0); exitBeaconLight.position.set(0, 2.1, -1.5); exitBeaconLight.distance = 9; }
+          else { exitBeaconLight.color.setHex(0xff3b30); exitBeaconLight.position.set(bx, 2.9, 0.4); }
+        };
+        L.setGens = (n) => { L.gens = n; leds.forEach((m, i) => m.color.setHex(i < n ? 0x5ce1e6 : 0x2b0f0f)); L.refresh(); };
+        L.refresh = () => {
+          exitItem.promptText = state.exitUnlocked ? '[USAR] LLAMAR ASCENSOR' : `[USAR] LLAMAR ASCENSOR (SIN ENERGÍA ${L.gens}/${TOTAL_ANCHORS})`;
+        };
+        L.rideable = () => L.mode === 'open';
+        L.unlock = () => {
+          if (L.mode !== 'locked') return;
+          L.mode = 'powerup'; L.t = 0; L.flags = {};
+          ExitLiftSfx.relay(liftPos); ExitLiftSfx.surge(liftPos);
+          if (typeof entity !== 'undefined') entity.alertSound(liftPos, false);
+        };
+        L.denied = () => { ExitLiftSfx.buzz(liftPos); };
+        L.go = () => {
+          if (L.mode !== 'open') return;
+          ExitLiftSfx.press(liftPos);
+          L.mode = 'closing'; L.t = 0; L.flags = {};
+          state.phase = 'ESCAPING';
+          sound.silenceEntity();
+          dom.prompt.classList.remove('visible'); dom.cursor.classList.remove('active'); dom.mobileControls.classList.add('hidden');
+          L.camBase = camera.position.clone();
+          ExitLiftSfx.startHum();
+          const f = document.createElement('div');
+          f.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;z-index:38;transition:opacity 1s';
+          document.body.appendChild(f); L.fade = f;
+        };
+        L.dispose = () => { ExitLiftSfx.stopHum(); if (L.fade && L.fade.parentNode) L.fade.parentNode.removeChild(L.fade); };
+        L.update = (dt, now) => {
+          L.t += dt;
+          const m = L.mode;
+          let cabOn = 0;
+          if (m === 'locked') {
+            const p = 0.5 + 0.5 * Math.sin(now * 5);
+            beaconMat.color.setRGB(0.3 + 0.7 * p, 0.03, 0.02); exitBeaconLight.intensity = 0.25 + 0.9 * p;
+            callMat.color.setRGB(0.25 + 0.75 * p, 0.04, 0.03); stripMat.color.setHex(0xff3b30);
+            setLcd(Math.floor(now / 1.2) % 2 ? 'a' + L.gens : 'b', '#120505', Math.floor(now / 1.2) % 2 ? 'GENERADORES' : 'FUERA DE', Math.floor(now / 1.2) % 2 ? L.gens + ' / ' + TOTAL_ANCHORS : 'SERVICIO', '#ff3b30', '#120505', L.gens + '/' + TOTAL_ANCHORS, '', '#ff3b30');
+          } else if (m === 'powerup') {
+            const on = L.t > 1.8 || Math.random() > 0.45;
+            cabOn = on ? 1 : 0; cabLightMat.color.setHex(on ? 0xfff3d6 : 0x1b1d1d);
+            exitBeaconLight.intensity = on ? 1.0 : 0.2; callMat.color.setHex(on ? 0x38ff7a : 0x220808); stripMat.color.setHex(on ? 0x38ff7a : 0xff3b30);
+            if (L.t > 1.0) lightTo(true);
+            setLcd(on ? 'ok' : 'err', '#021208', on ? 'SISTEMA OK' : 'ERROR', '', on ? '#38ff7a' : '#ff3b30');
+            if (L.t >= 2.2) { ExitLiftSfx.ding(liftPos); L.mode = 'opening'; L.t = 0; L.flags = {}; }
+          } else if (m === 'opening') {
+            const p = Math.min(1, L.t / 3.6);
+            if (!L.flags.a) { L.flags.a = 1; ExitLiftSfx.door(0.9, liftPos); }
+            if (p > 0.22 && !L.flags.b) { L.flags.b = 1; ExitLiftSfx.clang(liftPos); }
+            if (p > 0.36 && !L.flags.c) { L.flags.c = 1; ExitLiftSfx.door(2.2, liftPos); }
+            L.open = p < 0.22 ? 0.2 * (p / 0.22) : p < 0.36 ? 0.2 + Math.sin(p * 90) * 0.004 : 0.2 + 0.8 * ease((p - 0.36) / 0.64);
+            cabOn = 1; cabLightMat.color.setHex(0xfff3d6); lightTo(true); exitBeaconLight.intensity = 1.2;
+            setLcd('up', '#021208', '▲ SUPERFICIE', '', '#38ff7a');
+            if (p >= 1) { L.mode = 'open'; L.t = 0; L.open = 1; }
+          } else if (m === 'open') {
+            cabOn = 1; exitBeaconLight.intensity = 1.2 + Math.sin(now * 40) * 0.03;
+            goMat.color.setRGB(0.1, 0.6 + 0.4 * Math.sin(now * 4), 0.3);
+            setLcd('up', '#021208', '▲ SUPERFICIE', '', '#38ff7a');
+          } else if (m === 'closing') {
+            const p = Math.min(1, L.t / 2.4);
+            if (!L.flags.a) { L.flags.a = 1; ExitLiftSfx.door(2.2, liftPos); }
+            if (Math.floor(L.t * 3) !== L.flags.bp) { L.flags.bp = Math.floor(L.t * 3); ExitLiftSfx.beep(liftPos); }
+            L.open = 1 - ease(p); cabOn = 1; setLcd('close', '#021208', 'CERRANDO', '', '#e6c34a');
+            if (p >= 1) { L.mode = 'riding'; L.t = 0; L.open = 0; ExitLiftSfx.thunk && 0; ExitLiftSfx.tone('sine', 70, 34, 0.5, 0.6); }
+          } else if (m === 'riding') {
+            cabOn = Math.random() > 0.05 ? 1 : 0; cabLightMat.color.setHex(cabOn ? 0xfff3d6 : 0x1b1d1d);
+            const k = Math.min(1, L.t / 1.2) * (L.t > 4.2 ? 0.4 : 1);
+            if (L.camBase) {
+              camera.position.set(L.camBase.x + (Math.random() - 0.5) * 0.012 * k, L.camBase.y + (Math.random() - 0.5) * 0.02 * k, L.camBase.z + (Math.random() - 0.5) * 0.012 * k);
+              camera.rotation.y = state.yaw; camera.rotation.x = state.pitch; camera.rotation.z = Math.sin(L.t * 23) * 0.004 * k;
+            }
+            setLcd('f' + Math.floor(L.t * 2), '#021208', '▲ ' + (-3 + Math.floor(L.t * 1.4)), 'SUBIENDO', '#38ff7a');
+            if (L.t > 3.9 && L.fade) L.fade.style.opacity = '1';
+            if (L.t >= 5.0) {
+              L.mode = 'done'; ExitLiftSfx.stopHum(); ExitLiftSfx.ding(liftPos);
+              triggerVictory();
+              camera.rotation.z = 0;
+              const f = L.fade; setTimeout(() => { if (f) f.style.opacity = '0'; setTimeout(() => { if (f && f.parentNode) f.parentNode.removeChild(f); }, 1100); }, 600);
+            }
+          }
+          leaves[0].position.x = -(0.43 + L.open * 0.8); leaves[1].position.x = 0.43 + L.open * 0.8;
+          spillMat.opacity = L.open * 0.5 * (cabOn ? 1 : 0.3);
+          domeLed.color.setHex(Math.sin(now * 3) > 0 ? 0xff2a1a : 0x330a06);
+          if (L.open > 0.5) { doorBox.minX = doorBox.maxX = doorBox.minZ = doorBox.maxZ = 1e6; }
+          else { doorBox.minX = doorOrig.minX; doorBox.maxX = doorOrig.maxX; doorBox.minZ = doorOrig.minZ; doorBox.maxZ = doorOrig.maxZ; }
+        };
+        L.refresh();
+        return L;
+      }
+
+      function updateExitLift(dt, nowSec) { if (exitLift) exitLift.update(dt, nowSec); }
 
       function createGeneratorModel() {
         const M = kitMats(), B = new ModelKit(), P = Math.PI, up = new THREE.Vector3(0, 1, 0);
@@ -5949,6 +6250,7 @@ function tongueMesh(t) {
         for (const item of interactables) {
           if ((item.type === 'BATTERY' || item.type === 'FUEL' || item.type === 'SANITY_DRINK') && item.collected) continue;
           if (item.type === 'ANCHOR' && item.activated) continue;
+          if (item.type === 'ELEV_GO' && !(exitLift && exitLift.rideable())) continue;
 
           const toItem = new THREE.Vector3().subVectors(item.position, camera.position);
           const dist = toItem.length();
@@ -5989,17 +6291,12 @@ function tongueMesh(t) {
 
           if (state.anchorsActivated >= TOTAL_ANCHORS) {
             state.exitUnlocked = true;
-            dom.subGoal.textContent = '¡SALIDA DESBLOQUEADA!';
+            dom.subGoal.textContent = '¡ASCENSOR ENERGIZADO! ENTRA Y PULSA SUPERFICIE';
             dom.subGoal.style.color = '#5ce1e6';
-            exitDoorMesh.material.color.setHex(0x5ce1e6);
-            exitBeaconLight.color.setHex(0x5ce1e6);
-            const exitItem = list.find((i) => i.type === 'EXIT');
-            if (exitItem) {
-              exitItem.signMesh.material.color.setHex(0x5ce1e6);
-              exitItem.promptText = '[USAR] ESCAPAR DEL NIVEL 0';
-            }
-            if (!silent) showToast('TODOS LOS GENERADORES EN MARCHA. ¡BUSCA LA SALIDA CIAN!', '#5ce1e6');
+            if (exitLift) { exitLift.setGens(state.anchorsActivated); exitLift.unlock(); }
+            if (!silent) showToast('TODOS LOS GENERADORES EN MARCHA. ¡BUSCA EL ASCENSOR!', '#5ce1e6');
           } else {
+            if (exitLift) exitLift.setGens(state.anchorsActivated);
             if (!silent) showToast(`GENERADOR #${item.index} EN MARCHA (${state.anchorsActivated}/${TOTAL_ANCHORS})`, '#5ce1e6');
           }
       }
@@ -6045,11 +6342,15 @@ function tongueMesh(t) {
           MP.anchor(item.index);
         } else if (item.type === 'EXIT') {
           if (state.exitUnlocked) {
-            triggerVictory();
+            sound.playClick(900);
+            showToast('ASCENSOR EN PLANTA. ENTRA Y PULSA SUPERFICIE', '#5ce1e6');
           } else {
             sound.playClick(220);
-            showToast(`BLOQUEADA: FALTAN ${TOTAL_ANCHORS - state.anchorsActivated} GENERADORES`, '#ff3b30');
+            if (exitLift) exitLift.denied();
+            showToast(`SIN ENERGÍA: FALTAN ${TOTAL_ANCHORS - state.anchorsActivated} GENERADORES`, '#ff3b30');
           }
+        } else if (item.type === 'ELEV_GO') {
+          if (exitLift) exitLift.go();
         }
       }
 
@@ -6296,31 +6597,35 @@ function tongueMesh(t) {
           }
           return silent;
         }
+        // Pista que se envía: tu micrófono (ya abierto, aunque esté silenciado) o, si aún no lo abriste, una pista muda
+        function outTrack() {
+          const t = voice.track;
+          return (t && t.readyState === 'live') ? t : silentTrack();
+        }
         function hang(id) {
           const c = calls.get(id); if (c) { calls.delete(id); c.call.close(); }
         }
         function setup(id, call, track) {
           hang(id);
-          calls.set(id, { call, sent: track, bad: performance.now() });
+          calls.set(id, { call, sent: track, bad: performance.now(), ok: false });
           call.on('stream', (st) => play(id, st));
           const gone = () => { const c = calls.get(id); if (c && c.call === call) calls.delete(id); };
           call.on('close', gone); call.on('error', gone);
         }
         function voiceSync() {
           if (!peer) return;
-          const now = performance.now(), idle = silentTrack();
-          const want = (voice.on && voice.stream && voice.stream.getAudioTracks()[0]) || idle;
+          const now = performance.now(), want = outTrack();
           // llama solo uno de los dos (el de id menor), para que no se crucen
           if (!peer.disconnected) others.forEach((o, id) => {
             if (calls.has(id) || myId > id) return;
-            const call = peer.call(id, new MediaStream([idle]));
-            if (call) setup(id, call, idle);
+            const call = peer.call(id, new MediaStream([want]));
+            if (call) setup(id, call, want);
           });
           calls.forEach((c, id) => {
             const pc = c.call.peerConnection, st = pc && pc.connectionState;
-            if (st === 'connected') c.bad = 0; else if (!c.bad) c.bad = now;
-            // llamada caída o que nunca conectó: se descarta y se vuelve a hacer
-            if (st === 'failed' || st === 'closed' || (c.bad && now - c.bad > 8000)) return hang(id);
+            if (st === 'connected') { c.bad = 0; c.ok = true; } else if (!c.bad) c.bad = now;
+            // llamada caída o que nunca conectó (con datos móviles puede tardar): se descarta y se vuelve a hacer
+            if (st === 'failed' || st === 'closed' || (c.bad && now - c.bad > (c.ok ? 8000 : 15000))) return hang(id);
             const sender = pc && pc.getSenders()[0];
             if (sender && c.sent !== want) {
               c.sent = want;
@@ -6334,10 +6639,15 @@ function tongueMesh(t) {
         function unplug(s) { if (s.src) { s.src.disconnect(); s.gain.disconnect(); s.src = s.gain = null; } }
         function play(id, st) {
           let s = speakers.get(id);
-          if (!s) { s = { a: new Audio(), src: null, gain: null, vol: 0, dist: 0, next: 0, retry: 0 }; s.a.autoplay = true; speakers.set(id, s); }
+          if (!s) {
+            s = { a: new Audio(), src: null, gain: null, vol: 0, dist: 0, next: 0, retry: 0 }; s.a.autoplay = true; speakers.set(id, s);
+            // si el teléfono pausa el audio (al abrir/cerrar el micro, una llamada, etc.) se reanuda enseguida
+            s.a.addEventListener('pause', () => setTimeout(() => { if (speakers.get(id) === s && s.a.srcObject && s.a.paused) s.a.play().catch(() => {}); }, 120));
+          }
           if (s.a.srcObject === st) return;
           unplug(s); s.vol = 0; s.a.volume = 0;
           s.a.srcObject = st;
+          st.getAudioTracks().forEach((t) => { t.onunmute = () => { if (speakers.get(id) === s && s.a.paused) s.a.play().catch(() => {}); }; });
           if (volumeLocked && sound.ctx) {
             s.a.muted = true;
             s.src = sound.ctx.createMediaStreamSource(st);
@@ -6347,7 +6657,7 @@ function tongueMesh(t) {
           s.a.play().catch((e) => { if (e.name === 'NotAllowedError') showToast('TOCA LA PANTALLA PARA OÍR A TU EQUIPO', '#ffb340'); });
         }
         function hear(call) {
-          const track = silentTrack();
+          const track = outTrack();
           call.answer(new MediaStream([track]));
           setup(call.peer, call, track);
         }
@@ -6364,7 +6674,7 @@ function tongueMesh(t) {
         }
         function proximity() {
           const now = performance.now();
-          if (volumeLocked && sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume().catch(() => {});
+          if (sound.ctx && sound.ctx.state !== 'running' && now >= ctxRetry) { ctxRetry = now + 500; sound.ctx.resume().catch(() => {}); }
           speakers.forEach((s, id) => {
             // algunos teléfonos pausan el audio al activar o apagar el micrófono: se reanuda solo
             if (s.a.paused && now >= s.retry) { s.retry = now + 1000; s.a.play().catch(() => {}); }
@@ -6382,7 +6692,14 @@ function tongueMesh(t) {
             else s.a.volume = Math.min(1, s.vol);
           });
         }
-        document.addEventListener('pointerdown', () => speakers.forEach((s) => { if (s.a.paused) s.a.play().catch(() => {}); }));
+        // Despierta el audio: reanuda el contexto (en iPhone queda 'interrupted' al tocar el micro) y las voces pausadas
+        let ctxRetry = 0;
+        function wake() {
+          if (sound.ctx && sound.ctx.state !== 'running') sound.ctx.resume().catch(() => {});
+          speakers.forEach((s) => { if (s.a.paused && s.a.srcObject) s.a.play().catch(() => {}); });
+        }
+        // iOS solo cuenta 'touchend'/'click' como gesto para permitir audio
+        ['pointerdown', 'touchend', 'click'].forEach((n) => document.addEventListener(n, wake, { passive: true }));
         function tick() {
           send({ t: 'pos', id: myId, x: camera.position.x, y: camera.position.y, z: camera.position.z, yaw: state.yaw,
             d: dead(), ops: !!state.inOps, l: state.flashlightOn, vr: Math.round(voice.range) });
@@ -6426,6 +6743,7 @@ function tongueMesh(t) {
         }
         function leave() {
           clearInterval(timer); mon = null;
+          try { releaseMic(); } catch (e) {} // al salir de la sala se libera el micrófono por completo
           Array.from(calls.keys()).forEach(hang);
           speakers.forEach((s) => { unplug(s); s.a.srcObject = null; }); speakers.clear();
           const old = peer; peer = null; conns = []; started = false;
@@ -6528,7 +6846,7 @@ function tongueMesh(t) {
             u.legs.forEach((l, i) => { l.rotation.x = moved > 0.005 ? Math.sin(u.walk) * (i ? -0.5 : 0.5) : 0; });
           });
         }
-        return { open, leave, build, update, target,
+        return { open, leave, build, update, target, wake,
           monster: () => (state.multiplayer && !isHost ? mon : null),
           isMe: (id) => !state.multiplayer || id === myId,
           noise: (p, r) => send({ t: 'noise', x: p.x, y: p.y, z: p.z, r }), spawned, take: (nid) => share({ t: 'take', nid }), anchor: (i) => share({ t: 'anchor', i }), elevator: () => send({ t: 'elev', id: myId }) };
@@ -6540,7 +6858,7 @@ function tongueMesh(t) {
       // ===== Chat de voz (multijugador) =====
       // Mide tu micrófono: avisa al monstruo y decide hasta dónde te oyen los demás.
       const voice = {
-        stream: null, ctx: null, analyser: null, buf: null, on: false, level: 0, timer: 0, lastHear: 0,
+        stream: null, track: null, src: null, ownCtx: null, ctx: null, analyser: null, buf: null, on: false, level: 0, timer: 0, lastHear: 0,
         players: 1, maxPlayers: 4,
         // umbrales de la barra (0..1) -> susurro / voz normal / grito
         T_WHISPER: 0.35, T_NORMAL: 0.55, T_SHOUT: 0.80,
@@ -6594,14 +6912,42 @@ function tongueMesh(t) {
         }
       }
 
+      // El micrófono se abre UNA sola vez y queda abierto durante la partida: "apagarlo" solo lo silencia (track.enabled).
+      // Abrir y cerrar la captura cambia la sesión de audio del teléfono y hacía que dejaras de oír a los demás.
+      function releaseMic() {
+        voice.on = false;
+        const t = voice.track;
+        if (t) t.onended = null;
+        if (voice.src) { try { voice.src.disconnect(); } catch (e) {} voice.src = null; }
+        if (voice.stream) { voice.stream.getTracks().forEach((x) => x.stop()); voice.stream = null; }
+        voice.track = null; voice.analyser = null;
+        if (voice.ownCtx) { voice.ownCtx.close().catch(() => {}); voice.ownCtx = null; }
+        voice.ctx = null;
+        if (voice.timer) { clearInterval(voice.timer); voice.timer = 0; }
+        micBtn.classList.remove('on');
+        voiceTick();
+      }
+      function muteMic() {
+        voice.on = false;
+        if (voice.track) voice.track.enabled = false;
+        micBtn.classList.remove('on');
+        voiceTick();
+      }
+      // reanuda el audio entrante unos instantes después de tocar el micro (algunos teléfonos lo pausan)
+      function wakeAudio() { [0, 150, 500, 1200, 2500].forEach((d) => setTimeout(() => MP.wake(), d)); }
       async function setMic(want) {
         if (!want) {
-          voice.on = false;
-          micBtn.classList.remove('on');
-          if (voice.stream) { voice.stream.getTracks().forEach((t) => t.stop()); voice.stream = null; }
-          if (voice.ctx) { voice.ctx.close().catch(() => {}); voice.ctx = null; voice.analyser = null; }
-          if (!voice.on) { voiceTick(); }
-          if (!state.multiplayer && voice.timer) { clearInterval(voice.timer); voice.timer = 0; }
+          // al salir del multijugador se libera del todo; en partida solo se silencia
+          if (!state.multiplayer) releaseMic(); else muteMic();
+          wakeAudio();
+          return;
+        }
+        // ya está abierto: solo se vuelve a activar (sin tocar la sesión de audio)
+        if (voice.track && voice.track.readyState === 'live') {
+          voice.track.enabled = true; voice.on = true;
+          micBtn.classList.add('on'); micBtn.classList.remove('err');
+          if (!voice.timer) voice.timer = setInterval(voiceTick, 60);
+          wakeAudio();
           return;
         }
         let why = '';
@@ -6609,23 +6955,32 @@ function tongueMesh(t) {
           if (location.protocol === 'content:' || (!window.isSecureContext && location.protocol !== 'file:')) why = 'EL MICRÓFONO NO FUNCIONA AL ABRIR EL ARCHIVO DESDE EL TELÉFONO. SUBE EL JUEGO A UNA WEB HTTPS (NETLIFY / GITHUB PAGES)';
           else if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) why = 'ESTE NAVEGADOR NO PERMITE MICRÓFONO AQUÍ (¿VISTA PREVIA?)';
           else {
+            let stream;
             try {
-              voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+              stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
             } catch (e1) {
-              if (e1 && (e1.name === 'OverconstrainedError' || e1.name === 'TypeError')) voice.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+              if (e1 && (e1.name === 'OverconstrainedError' || e1.name === 'TypeError')) stream = await navigator.mediaDevices.getUserMedia({ audio: true });
               else throw e1;
             }
-            voice.ctx = new (window.AudioContext || window.webkitAudioContext)();
-            if (voice.ctx.state === 'suspended') await voice.ctx.resume();
-            const src = voice.ctx.createMediaStreamSource(voice.stream);
-            voice.analyser = voice.ctx.createAnalyser();
+            const track = stream.getAudioTracks()[0];
+            if (!track) { stream.getTracks().forEach((x) => x.stop()); throw new Error('sin pista de audio'); }
+            // se reutiliza el contexto del juego (ya desbloqueado) en vez de crear y cerrar uno nuevo cada vez
+            const AC = window.AudioContext || window.webkitAudioContext;
+            let ctx = sound.ctx;
+            if (!ctx) { ctx = voice.ownCtx = new AC(); }
+            if (ctx.state !== 'running') { try { await ctx.resume(); } catch (e) {} }
+            voice.stream = stream; voice.track = track; voice.ctx = ctx;
+            voice.src = ctx.createMediaStreamSource(stream);
+            voice.analyser = ctx.createAnalyser();
             voice.analyser.fftSize = 1024;
             voice.buf = new Float32Array(voice.analyser.fftSize);
-            src.connect(voice.analyser);
+            voice.src.connect(voice.analyser);
+            track.enabled = true;
             voice.on = true;
-            voice.stream.getAudioTracks()[0].onended = () => { setMic(false); showToast('EL TELÉFONO CORTÓ EL MICRÓFONO: TÓCALO DE NUEVO', '#ffb340'); };
+            track.onended = () => { releaseMic(); showToast('EL TELÉFONO CORTÓ EL MICRÓFONO: TÓCALO DE NUEVO', '#ffb340'); };
             micBtn.classList.add('on'); micBtn.classList.remove('err');
             if (!voice.timer) voice.timer = setInterval(voiceTick, 60);
+            wakeAudio();
             return;
           }
         } catch (err) {
@@ -6634,11 +6989,13 @@ function tongueMesh(t) {
           else if (n === 'NotFoundError' || n === 'DevicesNotFoundError') why = 'NO SE ENCONTRÓ NINGÚN MICRÓFONO';
           else if (n === 'NotReadableError') why = 'EL MICRÓFONO ESTÁ EN USO POR OTRA APP';
           else why = 'ERROR DE MICRÓFONO: ' + (n || 'desconocido');
-          if (voice.stream) { voice.stream.getTracks().forEach((t) => t.stop()); voice.stream = null; }
+          if (voice.stream) { voice.stream.getTracks().forEach((x) => x.stop()); voice.stream = null; }
+          voice.track = null;
         }
         voice.on = false;
         micBtn.classList.remove('on'); micBtn.classList.add('err');
         showToast(why, '#ff3b30');
+        wakeAudio();
       }
       function toggleMic() { setMic(!voice.on); }
       bindTapAction(micBtn, toggleMic);
@@ -7673,6 +8030,7 @@ function tongueMesh(t) {
       }
 
       function animateWorldObjects(dt, nowSec) {
+        updateExitLift(dt, nowSec);
         for (const fl of flickeringFixtures) {
           const wave = Math.sin(nowSec * 19 + fl.phase) * Math.cos(nowSec * 43 + fl.phase);
           fl.intensity = wave > -0.65 ? 0.85 : 0.12;
@@ -7753,6 +8111,8 @@ function tongueMesh(t) {
           if (ops && ops.visible && ops.userData.anim) ops.userData.anim(dt, now * 0.001);
           if (!state.inOps) updateCulling(dt);
           entity.update(dt, camera.position);
+        } else if (state.phase === 'ESCAPING') {
+          updateExitLift(dt, now * 0.001);
         } else if (state.phase === 'START') {
           updateMenu(dt);
         }
